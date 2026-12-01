@@ -10,13 +10,16 @@
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<script>try{var t=localStorage.getItem("expenses:theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
 <title>Expenses</title>
 <style>
 /* Layout: Apple Notes. Root = notes list (search, pinned "This Month", collapsible year sections). Month = a note page: edited date, bold title, checklist, summary table at the bottom, icon toolbar. Editing in form sheets. */
 :root{
   --bg:#f2f2f7; --cell:#ffffff; --paper:#ffffff; --cell-hi:#d1d1d6; --fg:#000000; --label2:#3c3c4399; --label3:#3c3c434d;
   --sep:#c6c6c8; --accent:#e5a50a; --green:#34c759; --red:#ff3b30; --orange:#ff9500; --fill:#7676801f; --fill2:#78788033;
-  --bar:#f9f9f9d9; --pbar:#ffffffd9; --sheet:#f2f2f7; --scrim:#00000066; --white:#ffffff;
+  --bar:#f9f9f9d9; --pbar:#ffffffd9; --sheet:#f2f2f7; --scrim:#00000066; --white:#ffffff; --seg:#ffffff;
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,"Segoe UI",Roboto,sans-serif;
   --font-d:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",system-ui,"Segoe UI",Roboto,sans-serif;
   --st:env(safe-area-inset-top,0px); --sb:env(safe-area-inset-bottom,0px);
@@ -25,11 +28,11 @@
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#000000; --cell:#1c1c1e; --paper:#000000; --cell-hi:#3a3a3c; --fg:#ffffff; --label2:#ebebf599; --label3:#ebebf54d;
   --sep:#38383a; --accent:#ffd60a; --green:#30d158; --red:#ff453a; --orange:#ff9f0a; --fill:#7676803d; --fill2:#7878805c;
-  --bar:#1d1d1dd9; --pbar:#000000d9; --sheet:#1c1c1e; --scrim:#000000a0; color-scheme:dark}}
+  --bar:#1d1d1dd9; --pbar:#000000d9; --sheet:#1c1c1e; --scrim:#000000a0; --seg:#636366; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#000000; --cell:#1c1c1e; --paper:#000000; --cell-hi:#3a3a3c; --fg:#ffffff; --label2:#ebebf599; --label3:#ebebf54d;
   --sep:#38383a; --accent:#ffd60a; --green:#30d158; --red:#ff453a; --orange:#ff9f0a; --fill:#7676803d; --fill2:#7878805c;
-  --bar:#1d1d1dd9; --pbar:#000000d9; --sheet:#1c1c1e; --scrim:#000000a0; color-scheme:dark}
+  --bar:#1d1d1dd9; --pbar:#000000d9; --sheet:#1c1c1e; --scrim:#000000a0; --seg:#636366; color-scheme:dark}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%}
 body{background:var(--bg);color:var(--fg);font:17px/22px var(--font);letter-spacing:-.43px;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;overflow:hidden;-webkit-user-select:none;user-select:none}
@@ -170,6 +173,9 @@ button.cell:active,.cell.tap:active{background:var(--cell-hi)}
 .switch:checked{background:var(--green)}
 .switch:checked::after{transform:translateX(20px)}
 .redtxt{color:var(--red);justify-content:center}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);background:var(--fill);border-radius:9px;padding:2px;gap:2px;width:100%}
+.seg button{text-align:center;height:30px;border-radius:7px;font-size:13px;font-weight:500;color:var(--fg)}
+.seg button[aria-pressed="true"]{background:var(--seg);box-shadow:0 3px 8px #0000001f,0 3px 1px #0000000a;font-weight:600}
 .acctxt{color:var(--accent)}
 .asheet{width:100%;max-width:680px;padding:0 8px calc(8px + var(--sb));display:grid;gap:8px;animation:up .42s cubic-bezier(.32,.72,0,1)}
 .closing .asheet{animation:down .25s forwards}
@@ -288,6 +294,11 @@ let S={months:{},dirty:{},cfg:{url:"",key:"",last:0},view:{page:"month",month:to
 try{const raw=localStorage.getItem(LS);if(raw){const s=JSON.parse(raw);S={...S,...s,cfg:{...S.cfg,...(s.cfg||{})},view:{...S.view,...(s.view||{})}}}}catch(e){}
 S.view.open=S.view.open||{};
 function persist(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){toast("Couldn't save on this device. Storage may be full.")}}
+function applyTheme(){const t=S.cfg.theme||"auto",r=document.documentElement;
+  if(t==="auto")delete r.dataset.theme;else r.dataset.theme=t;
+  try{localStorage.setItem("expenses:theme",t)}catch(e){}
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m,i)=>{if(!m.dataset.orig)m.dataset.orig=m.content;m.content=t==="auto"?m.dataset.orig:(t==="dark"?"#000000":"#f2f2f7")})}
+applyTheme();
 const live=()=>Object.values(S.months).filter(d=>d&&!d.deleted);
 const M=k=>{const d=S.months[k];return d&&!d.deleted?d:null};
 function touch(k){const d=S.months[k];d.u=Date.now();S.dirty[k]=1;persist();scheduleSync()}
@@ -584,8 +595,13 @@ function itemSheet(){
   return frame(isNew?"New Expense":"Details",el("button",{class:"act",onclick:closeSheet},"Cancel"),el("button",{class:"act r",onclick:commit},isNew?"Add":"Done"),body)}
 function settingsSheet(){
   const c=S.cfg;
+  const th=c.theme||"auto",setT=t=>{c.theme=t;persist();applyTheme();renderSheet()};
   return frame("Settings",null,el("button",{class:"act r",onclick:closeSheet},"Done"),[
-    el("div",{class:"hdr first"},"Google Sheets Sync"),
+    el("div",{class:"hdr first"},"Appearance"),
+    el("div",{class:"group"},el("div",{class:"cell"},el("div",{class:"seg",role:"group","aria-label":"Appearance"},
+      [["auto","Automatic"],["light","Light"],["dark","Dark"]].map(([v,l])=>el("button",{"aria-pressed":String(th===v),onclick:()=>setT(v)},l))))),
+    el("div",{class:"ftr"},"Automatic follows your phone or computer's setting. This choice is saved on this device only."),
+    el("div",{class:"hdr"},"Google Sheets Sync"),
     el("div",{class:"group"},
       el("label",{class:"cell",for:"c-url"},el("span",{class:"lbl"},"Script URL"),el("input",{class:"full",id:"c-url",placeholder:"https://script.google.com/…",value:c.url,autocomplete:"off",autocapitalize:"off",spellcheck:"false",onchange:e=>{c.url=e.target.value.trim();persist();scheduleSync(100)}})),
       el("label",{class:"cell",for:"c-key"},el("span",{class:"lbl"},"Key"),el("input",{class:"full",id:"c-key",placeholder:"Your secret key",value:c.key,autocomplete:"off",autocapitalize:"off",spellcheck:"false",onchange:e=>{c.key=e.target.value.trim();persist();scheduleSync(100)}})),
