@@ -118,6 +118,12 @@ button.cell:active,.cell.tap:active{background:var(--cell-hi)}
 .tag.o{background:color-mix(in srgb,var(--orange) 17%,transparent);color:var(--orange)}
 .tag.s{background:var(--fill);color:var(--label2)}
 .amt{white-space:nowrap;color:var(--fg)}
+.splits{list-style:disc;margin:3px 0 0;padding:0 0 0 18px;font-size:15px;line-height:21px;color:var(--label2)}
+.splits li::marker{color:var(--label3)}
+.splits .sv{color:var(--fg);opacity:.85;margin-right:6px}
+.done .splits .sv{color:var(--label2)}
+.splits .un{color:var(--orange)}
+.seg.two{grid-template-columns:repeat(2,1fr)}
 .newline .circle{border-color:var(--label3);opacity:.6}
 .newline .t{color:var(--label3)}
 .hint{font-size:13px;line-height:18px;color:var(--label2);padding:10px 0 0}
@@ -462,11 +468,13 @@ function itemsList(d,k){
     if(it.series){const n=diff(it.series.start,k)+1,of=diff(it.series.start,it.series.end)+1;meta.push(el("span",{class:"tag s"},n+" of "+of))}
     if(it.note)meta.push(el("span",{class:"tag"},it.note));
     if(it.excluded)meta.push(el("span",{class:"tag o"},"Not in total"));
-    if(it.splits&&it.splits.length)meta.push(it.splits.map(s=>peso(s.amount||0)+(s.label?" "+s.label:"")).join(" · ")+(it.amount&&sum!==it.amount?" · "+peso(it.amount-sum)+" unlogged":""));
+    const splits=it.splits&&it.splits.length?el("ul",{class:"splits","aria-label":"Breakdown"},
+      it.splits.map(s=>el("li",{},el("span",{class:"sv"},peso(s.amount||0)),s.label||"No label")),
+      it.amount&&sum!==it.amount?el("li",{class:"un"},el("span",{class:"sv"},peso(it.amount-sum)),"Unlogged"):null):null;
     const slide=el("div",{class:"slide"},
       el("button",{class:"circle","aria-label":(it.done?"Mark unpaid: ":"Mark paid: ")+it.name,"aria-pressed":String(!!it.done),onclick:e=>{e.stopPropagation();if(closeIfOpen())return;it.done=!it.done;touch(k);render()}},tick()),
-      el("button",{class:"body",onclick:()=>{if(closeIfOpen())return;openSheet({type:"item",id:it.id,draft:clone(it)})}},
-        el("span",{class:"t"},el("b",{},it.name||"Untitled"),meta.length?el("div",{class:"meta"},meta):null),
+      el("button",{class:"body",onclick:()=>{if(closeIfOpen())return;openSheet({type:"item",id:it.id,draft:clone(it),repeat:{on:!!it.series,start:it.series?it.series.start:k,end:it.series?it.series.end:shift(k,11)}})}},
+        el("span",{class:"t"},el("b",{},it.name||"Untitled"),meta.length?el("div",{class:"meta"},meta):null,splits),
         el("span",{class:"amt"},it.amount!=null?peso(it.amount):"—")));
     const li=el("li",{class:"item"+(it.done?" done":"")},
       el("div",{class:"acts"},el("div",{class:"act-l"},it.done?"Unpaid":"Paid"),el("button",{class:"act-r",onclick:()=>deleteItem(d,k,it)},"Delete")),slide);
@@ -527,14 +535,31 @@ function renderSheet(first){
   const s=root.querySelector(".sheet");if(sc)s.scrollTop=sc;
   if(focusId&&!first){const f=$(focusId);f&&f.focus()}
 }
-function addSeries(dr,start,end){
-  const sid=rid(),n=diff(start,end)+1;let added=0,created=0;
-  for(let i=0;i<n;i++){const k=shift(start,i);
-    if(!M(k)){createMonth(k,true);created++}
-    const d=M(k);if(d.items.some(x=>x.series&&x.series.id===sid))continue;
-    d.items.push({...clone(dr),id:rid(),done:k===S.view.month?!!dr.done:false,series:{id:sid,start,end}});touch(k)}
-  added=live().filter(x=>x.items.some(i=>i.series&&i.series.id===sid)).length;
-  return{added,created}}
+/* Put an expense on every month from start to end, linked by series id.
+   Months outside the range lose their linked copy. In other months, a linked copy keeps its own amount and paid state;
+   a plain expense with the same name (matchName) gets linked instead of duplicated. */
+const linked=(i,sid)=>i.series&&i.series.id===sid;
+const outsideMonths=(sid,start,end)=>live().filter(x=>(x.k<start||x.k>end)&&x.items.some(i=>linked(i,sid))).map(x=>x.k);
+function applySeries(dr,sid,start,end,matchName){
+  const k=S.view.month,ser={id:sid,start,end};let created=0;
+  for(const x of live()){if(x.k>=start&&x.k<=end)continue;const b=x.items.length;x.items=x.items.filter(i=>!linked(i,sid));if(x.items.length!==b)touch(x.k)}
+  for(let i=0,n=diff(start,end)+1;i<n;i++){const mk=shift(start,i);
+    if(!M(mk)){createMonth(mk,true);created++}
+    const d=M(mk);
+    if(mk===k){const v={...dr,series:clone(ser)},j=d.items.findIndex(x=>x.id===dr.id);
+      d.items=d.items.filter((x,xi)=>xi===j||!linked(x,sid));const jj=d.items.findIndex(x=>x.id===dr.id);
+      if(jj>=0)d.items[jj]=v;else d.items.push(v)}
+    else{let it=d.items.find(x=>linked(x,sid));
+      if(!it&&matchName)it=d.items.find(x=>!x.series&&(x.name||"").trim().toLowerCase()===matchName);
+      if(it)it.series=clone(ser);else d.items.push({...clone(dr),id:rid(),done:false,series:clone(ser)})}
+    touch(mk)}
+  return{added:live().filter(x=>x.items.some(i=>linked(i,sid))).length,created}}
+function detachSeries(dr,sid){
+  const k=S.view.month;let n=0;
+  for(const x of live()){let ch=false;x.items=x.items.map(i=>{if(x.k===k&&i.id===dr.id){ch=true;const v={...dr};delete v.series;return v}
+      if(linked(i,sid)){ch=true;const v={...i};delete v.series;return v}return i});
+    if(ch){touch(x.k);n++}}
+  return n}
 function itemSheet(){
   const k=S.view.month,isNew=!!sheet.isNew,dr=sheet.draft,rp=sheet.repeat;
   let d=M(k);if(!isNew&&!d)return null;
@@ -542,38 +567,50 @@ function itemSheet(){
   const commit=()=>{
     dr.name=(dr.name||"").trim();if(!dr.name){toast("Add a name first.");return}
     dr.splits=(dr.splits||[]).filter(s=>s.amount!=null||s.label);
-    if(isNew&&rp&&rp.on){
-      if(!rp.start||!rp.end||rp.end<rp.start){toast("The end month must be after the start month.");return}
+    const was=!isNew&&dr.series?dr.series:null;
+    if(rp.on){
+      if(!rp.start||!rp.end||rp.end<rp.start){toast("The last payment must be on or after the first.");return}
       if(diff(rp.start,rp.end)>59){toast("Keep it to 60 months or fewer.");return}
-      const r=addSeries(dr,rp.start,rp.end);closeSheet();render();
-      toast("Added to "+r.added+" month"+(r.added===1?"":"s")+(r.created?" ("+r.created+" new)":""));return}
+      if(!isNew&&(rp.start>k||rp.end<k)){toast("The dates must include "+label(k)+".");return}
+    }
+    const done=msg=>{closeSheet();render();if(msg)toast(msg)};
+    const addedMsg=r=>"On "+r.added+" month"+(r.added===1?"":"s")+(r.created?" ("+r.created+" new)":"");
+    if(rp.on&&(!was||was.start!==rp.start||was.end!==rp.end)){
+      const orig=!isNew&&d&&d.items.find(x=>x.id===dr.id);
+      const run=()=>{const r=applySeries(dr,was?was.id:rid(),rp.start,rp.end,orig&&!was?(orig.name||"").trim().toLowerCase():null);done(addedMsg(r))};
+      const out=was?outsideMonths(was.id,rp.start,rp.end):[];
+      if(out.length){actionSheet("This removes "+dr.name+" from "+out.length+" month"+(out.length===1?"":"s")+" outside the new dates ("+out.map(shortLabel).join(", ")+").",[{t:"Change Dates",red:true,fn:run}]);return}
+      run();return}
+    if(!rp.on&&was){const n=detachSeries(dr,was.id);done(n>1?"Now permanent in "+n+" months":"Now permanent");return}
     if(!d)d=createMonth(k,false);
     if(isNew)d.items.push(dr);else{const i=d.items.findIndex(x=>x.id===dr.id);if(i<0)return closeSheet();d.items[i]=dr}
-    touch(k);closeSheet();render()};
+    touch(k);done()};
   const idx=d?d.items.findIndex(x=>x.id===dr.id):-1;
   const move=dir=>{const i=d.items.findIndex(x=>x.id===dr.id),j=i+dir;if(i<0||j<0||j>=d.items.length)return;d.items.splice(j,0,d.items.splice(i,1)[0]);touch(k);render();renderSheet()};
-  const months=rp&&rp.on&&rp.start&&rp.end&&rp.end>=rp.start?diff(rp.start,rp.end)+1:0;
+  const months=rp.on&&rp.start&&rp.end&&rp.end>=rp.start?diff(rp.start,rp.end)+1:0;
+  const was=!isNew&&dr.series?dr.series:null;
   const body=[
     el("div",{class:"group"},
       el("label",{class:"cell",for:"f-name"},el("span",{class:"lbl"},"Name"),el("input",{class:"full",id:"f-name",placeholder:"Aircon installment",value:dr.name,autocomplete:"off",enterkeyhint:"next",oninput:e=>dr.name=e.target.value,onkeydown:e=>{if(e.key==="Enter"){e.preventDefault();$("f-amt").focus()}}})),
-      el("label",{class:"cell",for:"f-amt"},el("span",{class:"lbl"},isNew&&rp&&rp.on?"Monthly":"Amount"),el("input",{class:"full",id:"f-amt",inputmode:"decimal",placeholder:"₱0",value:dr.amount??"",enterkeyhint:"done",oninput:e=>dr.amount=numOrNull(e.target.value),onkeydown:enter})),
+      el("label",{class:"cell",for:"f-amt"},el("span",{class:"lbl"},rp.on?"Monthly":"Amount"),el("input",{class:"full",id:"f-amt",inputmode:"decimal",placeholder:"₱0",value:dr.amount??"",enterkeyhint:"done",oninput:e=>dr.amount=numOrNull(e.target.value),onkeydown:enter})),
       el("label",{class:"cell",for:"f-note"},el("span",{class:"lbl"},"Note"),el("input",{class:"full",id:"f-note",placeholder:"UB CC",value:dr.note||"",autocomplete:"off",oninput:e=>dr.note=e.target.value.trim(),onkeydown:enter})),
-      el("label",{class:"cell",for:"f-paid"},el("span",{class:"k"},isNew&&rp&&rp.on?"Paid This Month":"Paid"),el("input",{type:"checkbox",class:"switch",id:"f-paid",checked:!!dr.done,onchange:e=>dr.done=e.target.checked})))];
-  if(isNew&&rp){
-    body.push(el("div",{class:"hdr"},"Duration"),
-      el("div",{class:"group"},
-        el("label",{class:"cell",for:"r-on"},el("span",{class:"k"},"Installment or Loan"),el("input",{type:"checkbox",class:"switch",id:"r-on",checked:rp.on,onchange:e=>{rp.on=e.target.checked;renderSheet()}})),
-        rp.on?el("label",{class:"cell",for:"r-start"},el("span",{class:"k"},"First Payment"),el("input",{type:"month",class:"full",id:"r-start",value:rp.start,onchange:e=>{rp.start=e.target.value;if(rp.end<rp.start)rp.end=shift(rp.start,11);renderSheet()}})):null,
-        rp.on?el("label",{class:"cell",for:"r-end"},el("span",{class:"k"},"Last Payment"),el("input",{type:"month",class:"full",id:"r-end",value:rp.end,min:rp.start,onchange:e=>{rp.end=e.target.value;renderSheet()}})):null),
-      el("div",{class:"ftr"},rp.on?(months?months+" monthly payments"+(dr.amount?" of "+peso(dr.amount)+", "+peso(dr.amount*months)+" in total":"")+". Months that don't exist yet are created by copying the month before.":"Pick a last payment on or after the first."):"Turn on to add this to every month from the first payment to the last."));
-  }
-  if(!isNew&&dr.series){
-    const n=diff(dr.series.start,k)+1,of=diff(dr.series.start,dr.series.end)+1;
-    body.push(el("div",{class:"hdr"},"Installment"),el("div",{class:"group"},
-      el("div",{class:"cell"},el("span",{class:"k"},"Runs"),el("span",{class:"v"},shortLabel(dr.series.start)+" – "+shortLabel(dr.series.end))),
-      el("div",{class:"cell"},el("span",{class:"k"},"This Month"),el("span",{class:"v"},"Payment "+n+" of "+of))),
-      el("div",{class:"ftr"},"Edits here change this month only."));
-  }
+      el("label",{class:"cell",for:"f-paid"},el("span",{class:"k"},rp.on?"Paid This Month":"Paid"),el("input",{type:"checkbox",class:"switch",id:"f-paid",checked:!!dr.done,onchange:e=>dr.done=e.target.checked})))];
+  const setType=on=>{rp.on=on;renderSheet()};
+  const loanNote=()=>{
+    if(!months)return "Pick a last payment on or after the first.";
+    const total=months+" monthly payments"+(dr.amount?" of "+peso(dr.amount)+", "+peso(dr.amount*months)+" in total":"")+". ";
+    if(was&&was.start===rp.start&&was.end===rp.end)return total+"Name, amount and note edits change this month only.";
+    if(was)return total+"New dates apply to every month of this installment.";
+    return total+(isNew?"":"It's added to every month in this range. A same-named expense already in those months gets linked instead of duplicated. ")+"Months that don't exist yet are created by copying the month before."};
+  body.push(el("div",{class:"hdr"},"Duration"),
+    el("div",{class:"group"},
+      el("div",{class:"cell"},el("div",{class:"seg two",role:"group","aria-label":"Duration"},
+        el("button",{"aria-pressed":String(!rp.on),onclick:()=>setType(false)},"Permanent"),
+        el("button",{"aria-pressed":String(rp.on),onclick:()=>setType(true)},"Loan or Installment"))),
+      rp.on?el("label",{class:"cell",for:"r-start"},el("span",{class:"k"},"First Payment"),el("input",{type:"month",class:"full",id:"r-start",value:rp.start,onchange:e=>{rp.start=e.target.value;if(rp.end<rp.start)rp.end=shift(rp.start,11);renderSheet()}})):null,
+      rp.on?el("label",{class:"cell",for:"r-end"},el("span",{class:"k"},"Last Payment"),el("input",{type:"month",class:"full",id:"r-end",value:rp.end,min:rp.start,onchange:e=>{rp.end=e.target.value;renderSheet()}})):null,
+      rp.on&&months&&rp.start<=k&&rp.end>=k?el("div",{class:"cell"},el("span",{class:"k"},"This Month"),el("span",{class:"v"},"Payment "+(diff(rp.start,k)+1)+" of "+months)):null),
+    el("div",{class:"ftr"},rp.on?loanNote():was?"It stays in every month it's already in and carries over to new months with no end date.":"No end date. It carries over every time you start a new month."));
   body.push(el("div",{class:"hdr"},"Breakdown"),
     el("div",{class:"group"},
       (dr.splits||[]).map((s,si)=>el("div",{class:"cell splitrow"},
