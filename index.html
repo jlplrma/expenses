@@ -290,7 +290,7 @@ const IN_PREVIEW=(()=>{try{return window.top!==window}catch(e){return true}})();
 
 /* ---------- local storage (works offline) ---------- */
 const LS="expenses:v1";
-let S={months:{},dirty:{},cfg:{url:"",key:"",last:0},view:{page:"month",month:todayKey,open:{}}};
+let S={months:{},dirty:{},inc:{},incManual:{},cfg:{url:"",key:"",last:0,incUrl:"",incKey:"",incOT:true,incLast:0},view:{page:"month",month:todayKey,open:{}}};
 try{const raw=localStorage.getItem(LS);if(raw){const s=JSON.parse(raw);S={...S,...s,cfg:{...S.cfg,...(s.cfg||{})},view:{...S.view,...(s.view||{})}}}}catch(e){}
 S.view.open=S.view.open||{};
 function persist(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){toast("Couldn't save on this device. Storage may be full.")}}
@@ -338,8 +338,43 @@ async function sync(manual){
   syncing=false;refreshSettings();
   if(again){again=false;scheduleSync(300)}
 }
-addEventListener("online",()=>scheduleSync(200));
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")scheduleSync(200)});
+/* ---------- income from your DTR sheet (read-only second script) ---------- */
+let incBusy=false,incMsg="";
+function incomeTotal(k){
+  const x=S.inc[k];if(!x)return null;
+  const cut=(x.cutoffs||[]).filter(n=>typeof n==="number");
+  const ot=S.cfg.incOT===false?0:(typeof x.ot==="number"?x.ot:0);
+  if(!cut.length&&!ot)return null;
+  return cut.reduce((a,b)=>a+b,0)+ot}
+// Fills each existing month's Income from the sheet, unless you typed that month's income yourself.
+function applyIncome(){
+  for(const k of Object.keys(S.inc)){
+    const d=M(k);if(!d||S.incManual[k])continue;
+    const t=incomeTotal(k);if(t==null||d.income===t)continue;
+    d.income=t;touch(k)}}
+async function pullIncome(manual){
+  const c=S.cfg;
+  if(!c.incUrl){if(manual)toast("Add your income script URL first.");return}
+  if(!manual&&Date.now()-(c.incLast||0)<300000)return;
+  if(!navigator.onLine){incMsg="Offline. Showing the income last pulled.";refreshSettings();if(manual)toast("You're offline.");return}
+  if(incBusy)return;
+  incBusy=true;incMsg="Pulling income…";refreshSettings();
+  try{
+    const r=await fetch(c.incUrl,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({key:c.incKey})});
+    const j=await r.json();
+    if(!j.ok)throw new Error(j.error||"The script refused the request.");
+    S.inc=j.months||{};c.incLast=Date.now();incMsg="";applyIncome();persist();render();
+    if(manual)toast("Income updated")
+  }catch(e){incMsg="Couldn't pull income: "+(e&&e.message||"network error");if(manual)toast("Couldn't pull income. Check the URL and key in Settings.")}
+  incBusy=false;refreshSettings()}
+function incLine(){
+  if(IN_PREVIEW)return "Income sync only works in the installed app.";
+  if(!S.cfg.incUrl)return "Not connected. Add the script URL and key.";
+  if(incMsg)return incMsg;
+  return S.cfg.incLast?"Pulled "+ago(S.cfg.incLast)+".":"Not pulled yet."}
+addEventListener("online",()=>{scheduleSync(200);pullIncome(false)});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){scheduleSync(200);pullIncome(false)}});
+setTimeout(()=>pullIncome(false),1200);
 
 let toastT;
 function toast(t){const e=$("toast");e.textContent=t;e.classList.add("show");clearTimeout(toastT);toastT=setTimeout(()=>e.classList.remove("show"),2400)}
@@ -447,13 +482,23 @@ function renderMonth(){
     el("section",{class:"tbl","aria-label":"Summary"},
       el("h2",{},"Summary"),
       el("table",{},el("tbody",{},
-        el("tr",{},el("td",{},"Income"),el("td",{},money("income",d.income,"Add",(m,x)=>m.income=x))),
+        el("tr",{},el("td",{},"Income"),el("td",{},money("income",d.income,"Add",(m,x)=>{m.income=x;if(x==null)delete S.incManual[k];else S.incManual[k]=1}))),
+        incomeDetail(k),
         el("tr",{},el("td",{},"Expenses"),el("td",{},peso(t.total))),
         el("tr",{},el("td",{},"Paid"),el("td",{},peso(t.paid)+" · "+t.done+" of "+t.count)),
         el("tr",{},el("td",{},"Still to Pay"),el("td",{},peso(t.left))),
         el("tr",{},el("td",{},"Left to Save"),el("td",{class:left==null?"":left<0?"neg":"pos"},left==null?"—":peso(left))),
         el("tr",{},el("td",{},"Actual Savings"),el("td",{},money("actual",d.actualSavings,"Not yet",(m,x)=>m.actualSavings=x)))))));
 }
+// One quiet line under Income: each cut-off as received, so uneven pay is visible.
+function incomeDetail(k){
+  const x=S.inc[k];if(!x)return null;
+  const parts=(x.cutoffs||[]).filter(n=>typeof n==="number").map(peso);
+  if(S.cfg.incOT!==false&&typeof x.ot==="number"&&x.ot)parts.push("OT "+peso(x.ot));
+  if(!parts.length)return null;
+  const one=(x.cutoffs||[]).filter(n=>typeof n==="number").length===1;
+  const note=S.incManual[k]?"Typed by you. Clear Income to use the sheet.":one?"1 cut-off so far":"";
+  return el("tr",{},el("td",{colspan:2,style:"font-size:13px;color:var(--label2);text-align:left;width:auto"},"DTR sheet: "+parts.join(" · ")+(note?" · "+note:"")))}
 function itemsList(d,k){
   const ul=el("ul",{class:"check"});
   d.items.forEach((it,idx)=>{
@@ -608,12 +653,21 @@ function settingsSheet(){
       el("div",{class:"cell"},el("span",{class:"k"},"Status"),el("span",{class:"v",id:"syncstatus",style:"white-space:normal;max-width:65%"},syncLine())),
       el("button",{class:"cell acctxt",onclick:()=>sync(true)},"Sync Now")),
     el("div",{class:"ftr"},IN_PREVIEW?"Sync only works in the installed app. This preview keeps data in this browser.":"Changes save on your phone first. They upload to your Google Sheet when you're online."),
+    el("div",{class:"hdr"},"Income (DTR Sheet)"),
+    el("div",{class:"group"},
+      el("label",{class:"cell",for:"c-iurl"},el("span",{class:"lbl"},"Script URL"),el("input",{class:"full",id:"c-iurl",placeholder:"https://script.google.com/…",value:c.incUrl||"",autocomplete:"off",autocapitalize:"off",spellcheck:"false",onchange:e=>{c.incUrl=e.target.value.trim();c.incLast=0;persist();pullIncome(true)}})),
+      el("label",{class:"cell",for:"c-ikey"},el("span",{class:"lbl"},"Key"),el("input",{class:"full",id:"c-ikey",placeholder:"Your secret key",value:c.incKey||"",autocomplete:"off",autocapitalize:"off",spellcheck:"false",onchange:e=>{c.incKey=e.target.value.trim();c.incLast=0;persist();pullIncome(true)}})),
+      el("div",{class:"cell"},el("span",{class:"k"},"Count OT as income"),el("div",{class:"seg",role:"group","aria-label":"Count OT as income",style:"width:120px"},
+        [[true,"Yes"],[false,"No"]].map(([v,l])=>el("button",{"aria-pressed":String(c.incOT!==false===v),onclick:()=>{c.incOT=v;persist();applyIncome();render();renderSheet()}},l)))),
+      el("div",{class:"cell"},el("span",{class:"k"},"Status"),el("span",{class:"v",id:"incstatus",style:"white-space:normal;max-width:65%"},incLine())),
+      el("button",{class:"cell acctxt",onclick:()=>pullIncome(true)},"Pull Income Now")),
+    el("div",{class:"ftr"},"Reads your DTR sheet only. It never writes to it. A month's income fills in automatically unless you type it yourself."),
     el("div",{class:"hdr"},"Data"),
     el("div",{class:"group"},
       el("button",{class:"cell acctxt",onclick:copyAll},"Copy All Data"),
       el("button",{class:"cell acctxt",onclick:()=>{sheet={type:"import",text:""};renderSheet(true)}},"Import Data…")),
     el("div",{class:"ftr"},"Copy your data to keep a backup in Notes or move it between devices.")])}
-function refreshSettings(){const s=$("syncstatus");if(s)s.textContent=syncLine();if(S.view.page==="list"&&document.activeElement!==q)renderList()}
+function refreshSettings(){const s=$("syncstatus");if(s)s.textContent=syncLine();const i=$("incstatus");if(i)i.textContent=incLine();if(S.view.page==="list"&&document.activeElement!==q)renderList()}
 function copyAll(){
   const data={};for(const d of live())data[d.k]=d;const txt=JSON.stringify(data);
   const fallback=()=>{sheet={type:"import",text:txt,copy:true};renderSheet(true)};
